@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle, CheckCircle2, ChevronDown, ChevronUp, Copy, Download, FileVideo, Loader2,
-  Play, Trash2, Upload, X,
+  Link2, Play, Trash2, Upload, X,
 } from "lucide-react";
 import { AppHeader } from "@/components/app-header";
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,8 @@ interface Preview {
 
 interface Item {
   id: string;
-  file: File;
+  file?: File;      // vídeo enviado do computador
+  url?: string;     // ou link (YouTube, Instagram, TikTok...) baixado pelo servidor
   name: string;
   perfil: string;
   link: string;
@@ -52,18 +53,32 @@ interface Settings {
   fps: string;
   format: "webp" | "jpg";
   transcribe: boolean;
+  maxHeight: string;  // resolução máxima ao baixar por link
 }
+
+const TOKEN_KEY = "audioscript_url_token";
 
 const VIDEO_EXT = [".mp4", ".mov", ".webm", ".mkv"];
 const MAX_SIZE = 100 * 1024 * 1024;
 
-function baseName(file: File) {
-  return file.name.replace(/\.[^.]+$/, "");
+function baseName(item: Pick<Item, "file" | "url">) {
+  if (item.file) return item.file.name.replace(/\.[^.]+$/, "");
+  try {
+    const u = new URL(item.url || "");
+    const id = u.searchParams.get("v") || u.pathname.split("/").filter(Boolean).pop() || "link";
+    return id;
+  } catch {
+    return "link";
+  }
 }
 
-function packageName(item: Pick<Item, "name" | "perfil" | "file">) {
-  const n = item.name.trim() || [item.perfil, baseName(item.file)].filter(Boolean).join("_");
+function packageName(item: Pick<Item, "name" | "perfil" | "file" | "url">) {
+  const n = item.name.trim() || [item.perfil, baseName(item)].filter(Boolean).join("_");
   return safeName(n) || "video";
+}
+
+function sourceLabel(item: Item) {
+  return item.file ? `${item.file.name} · ${formatFileSize(item.file.size)}` : item.url || "";
 }
 
 function buildLeiaMe(item: Item, settings: Settings) {
@@ -71,16 +86,41 @@ function buildLeiaMe(item: Item, settings: Settings) {
   if (item.perfil.trim()) lines.push(`Perfil: @${item.perfil.trim().replace(/^@/, "")}`);
   if (item.link.trim()) lines.push(`Link: ${item.link.trim()}`);
   if (settings.tema.trim()) lines.push(`Tema: ${settings.tema.trim()}`);
-  lines.push(`Arquivo original: ${item.file.name}`);
+  if (item.file) lines.push(`Arquivo original: ${item.file.name}`);
   if (item.notas.trim()) lines.push("", "POR QUE É REFERÊNCIA / O QUE OLHAR:", item.notas.trim());
   return lines.join("\n");
+}
+
+/** Link: the server downloads it with yt-dlp, fills caption, numbers and comments, and returns the zip. */
+async function postPackageUrl(item: Item, settings: Settings, token: string): Promise<{ zip: ArrayBuffer; name?: string }> {
+  const notas = item.notas.trim() ? "POR QUE É REFERÊNCIA / O QUE OLHAR:\n" + item.notas.trim() : "";
+  const tema = settings.tema.trim() ? `Tema: ${settings.tema.trim()}` : "";
+  const r = await fetch("/api/package-url", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      url: item.url, token,
+      name: item.name.trim() || undefined,
+      fps: settings.fps, format: settings.format, transcribe: settings.transcribe ? "1" : "0",
+      maxHeight: settings.maxHeight,
+      legenda: item.legenda, comentarios: item.comentarios,
+      leiaMe: [tema, notas].filter(Boolean).join("\n\n"),
+    }),
+  });
+  if (!r.ok) {
+    let msg = `Erro ${r.status} ao gerar o pacote.`;
+    try { const data = await r.json(); if (data.error) msg = data.error; } catch { /* resposta não era JSON */ }
+    throw new Error(msg);
+  }
+  const header = r.headers.get("X-Package-Name");
+  return { zip: await r.arrayBuffer(), name: header ? decodeURIComponent(header) : undefined };
 }
 
 /** Sends one video to /api/package with real upload progress and returns the zip. */
 function postPackage(item: Item, settings: Settings, onUpload: (pct: number) => void): Promise<ArrayBuffer> {
   return new Promise((resolve, reject) => {
     const fd = new FormData();
-    fd.append("videoFile", item.file);
+    fd.append("videoFile", item.file!);
     fd.append("name", packageName(item));
     fd.append("fps", settings.fps);
     fd.append("format", settings.format);
@@ -131,7 +171,7 @@ function buildPreview(zip: ArrayBuffer): Preview {
 
 const statusLabel: Record<Status, string> = {
   aguardando: "Aguardando",
-  enviando: "Enviando",
+  enviando: "Enviando / baixando",
   processando: "Gerando frames e transcrição",
   pronto: "Pronto",
   erro: "Erro",
@@ -140,7 +180,15 @@ const statusLabel: Record<Status, string> = {
 export default function Pacote() {
   const { toast } = useToast();
   const [items, setItems] = useState<Item[]>([]);
-  const [settings, setSettings] = useState<Settings>({ tema: "", fps: "8", format: "webp", transcribe: true });
+  const [settings, setSettings] = useState<Settings>({ tema: "", fps: "8", format: "webp", transcribe: true, maxHeight: "480" });
+  const [links, setLinks] = useState("");
+  const [token, setToken] = useState(() => {
+    try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; }
+  });
+  const saveToken = (v: string) => {
+    setToken(v);
+    try { localStorage.setItem(TOKEN_KEY, v); } catch { /* sem armazenamento */ }
+  };
   const [running, setRunning] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [zoom, setZoom] = useState<string | null>(null);
@@ -176,6 +224,21 @@ export default function Pacote() {
     if (rejected.length) toast({ title: "Alguns arquivos ficaram de fora", description: rejected.join("\n"), variant: "destructive" });
   };
 
+  const addLinks = () => {
+    const found = links.split(/[\s,]+/).map((l) => l.trim()).filter((l) => /^https?:\/\/\S+\.\S+/.test(l));
+    if (!found.length) {
+      toast({ title: "Nenhum link encontrado", description: "Cole os endereços completos, um por linha (https://...).", variant: "destructive" });
+      return;
+    }
+    const added: Item[] = found.map((url) => ({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      url, name: "", perfil: "", link: url, legenda: "", comentarios: "", notas: "",
+      status: "aguardando", uploadPct: 0, open: false,
+    }));
+    setItems((list) => [...list, ...added]);
+    setLinks("");
+  };
+
   const removeItem = (id: string) => setItems((list) => list.filter((i) => i.id !== id));
 
   const runQueue = async () => {
@@ -185,13 +248,21 @@ export default function Pacote() {
       const current = itemsRef.current.find((i) => i.id === item.id);
       if (!current) continue; // removido da lista enquanto esperava
       const started = performance.now();
-      update(item.id, { status: "enviando", uploadPct: 0, error: undefined });
+      update(item.id, { status: current.url ? "processando" : "enviando", uploadPct: 0, error: undefined });
       try {
-        const zip = await postPackage(current, settings, (pct) =>
-          update(item.id, pct >= 100 ? { uploadPct: 100, status: "processando" } : { uploadPct: pct }));
+        let zip: ArrayBuffer;
+        let serverName: string | undefined;
+        if (current.url) {
+          if (!token.trim()) throw new Error("Preencha a senha de acesso para baixar por link.");
+          ({ zip, name: serverName } = await postPackageUrl(current, settings, token.trim()));
+        } else {
+          zip = await postPackage(current, settings, (pct) =>
+            update(item.id, pct >= 100 ? { uploadPct: 100, status: "processando" } : { uploadPct: pct }));
+        }
         const preview = buildPreview(zip);
         update(item.id, {
           status: "pronto", zip, preview, open: true,
+          ...(serverName && !current.name.trim() ? { name: serverName } : {}),
           seconds: (performance.now() - started) / 1000,
         });
       } catch (e) {
@@ -325,6 +396,46 @@ export default function Pacote() {
           />
         </div>
 
+        {/* Baixar por link: o servidor baixa com yt-dlp e preenche legenda, números e comentários */}
+        <Card>
+          <CardContent className="pt-6 space-y-3">
+            <div className="flex items-center gap-2">
+              <Link2 className="w-5 h-5 text-primary" />
+              <p className="font-medium text-gray-900">Ou cole links (YouTube, Instagram, TikTok…)</p>
+            </div>
+            <Textarea
+              rows={3} value={links} onChange={(e) => setLinks(e.target.value)}
+              placeholder={"https://www.youtube.com/watch?v=...\nhttps://www.instagram.com/reel/..."}
+              data-testid="input-links"
+            />
+            <div className="grid gap-3 sm:grid-cols-4 items-end">
+              <div className="space-y-1.5">
+                <Label className="text-xs">Resolução máxima</Label>
+                <Select value={settings.maxHeight} onValueChange={(maxHeight) => setSettings({ ...settings, maxHeight })}>
+                  <SelectTrigger data-testid="select-resolucao"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="360">360p (vídeos longos)</SelectItem>
+                    <SelectItem value="480">480p — padrão</SelectItem>
+                    <SelectItem value="720">720p</SelectItem>
+                    <SelectItem value="1080">1080p</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label className="text-xs" htmlFor="token">Senha de acesso (URL_TOKEN do servidor)</Label>
+                <Input id="token" type="password" value={token} onChange={(e) => saveToken(e.target.value)} placeholder="fica salva neste navegador" data-testid="input-token" />
+              </div>
+              <Button variant="outline" onClick={addLinks} disabled={!links.trim()} data-testid="button-adicionar-links">
+                <Link2 className="w-4 h-4 mr-2" /> Adicionar links
+              </Button>
+            </div>
+            <p className="text-xs text-secondary">
+              Legenda, seguidores, views, curtidas e os comentários mais curtidos entram sozinhos no zip.
+              Para vídeos longos (10 min ou mais), use 1 ou 2 frames por segundo.
+            </p>
+          </CardContent>
+        </Card>
+
         {/* Ações do lote */}
         {items.length > 0 && (
           <div className="flex flex-wrap items-center gap-3">
@@ -358,7 +469,7 @@ export default function Pacote() {
                   )}
                   <div className="flex-1 min-w-0">
                     <p className="font-medium text-gray-900 truncate">{packageName(item)}</p>
-                    <p className="text-xs text-secondary truncate">{item.file.name} · {formatFileSize(item.file.size)}</p>
+                    <p className="text-xs text-secondary truncate">{sourceLabel(item)}</p>
                     <div className="mt-1.5 flex flex-wrap items-center gap-2 text-sm">
                       <StatusBadge status={item.status} />
                       {item.status === "pronto" && item.preview && (

@@ -113,3 +113,28 @@ Após o deploy, acesse:
 - React + Vite
 - OpenAI Whisper API
 - Docker Alpine
+## Baixar por link (YouTube, Instagram, TikTok)
+
+Na página "Pacote de estudo" há um campo para colar links. O servidor baixa o vídeo com o **yt-dlp**
+(instalado no Dockerfile), preenche legenda, seguidores, views, curtidas e os comentários mais curtidos,
+e devolve o mesmo zip do upload.
+
+### Variáveis de ambiente
+```
+URL_TOKEN=uma_senha_forte          # obrigatória: sem ela a rota /api/package-url fica desligada
+YTDLP_COOKIES=/app/data/cookies.txt  # cookies da sua conta (YouTube Premium e Instagram)
+```
+
+- **URL_TOKEN**: a mesma senha vai no campo "Senha de acesso" da página (fica salva no navegador).
+  Ela existe porque o download usa os cookies das suas contas; sem senha, qualquer pessoa usaria o servidor.
+- **YTDLP_COOKIES**: o YouTube exige "PO Token" na maioria dos downloads, mas **não para contas YouTube Premium**.
+  O Instagram exige login. Exporte um `cookies.txt` (formato Netscape) com a extensão
+  "Get cookies.txt LOCALLY", logado no YouTube e no Instagram, e monte no container:
+  no EasyPanel, em **Mounts**, crie um *File Mount* em `/app/data/cookies.txt` com o conteúdo do arquivo.
+  Refaça a exportação quando o download começar a pedir login (cookies expiram).
+- **Atualização**: o YouTube muda com frequência. Se os downloads pararem, faça **Rebuild** do app no EasyPanel:
+  a imagem instala a versão mais nova do yt-dlp.
+
+### Vídeos longos
+O AudioScript envia o áudio inteiro para transcrição (limite da OpenAI: 25 MB, cerca de 50 min em mp3 64 kbps)
+e o mosaico tem uma imagem por segundo. Para vídeos de 10 min ou mais, use 1 ou 2 frames por segundo e 360p ou 480p.

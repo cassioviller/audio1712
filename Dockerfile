@@ -12,7 +12,12 @@ RUN apk add --no-cache \
     ffmpeg \
     zip \
     font-dejavu \
-    curl
+    curl \
+    py3-pip
+
+# yt-dlp (with yt-dlp-ejs, which solves YouTube's JavaScript challenges using Node).
+# Rebuild the app in EasyPanel from time to time: YouTube changes often and new yt-dlp versions follow.
+RUN pip install --no-cache-dir --break-system-packages "yt-dlp[default]" && yt-dlp --version
 
 # Copy package files
 COPY package*.json ./

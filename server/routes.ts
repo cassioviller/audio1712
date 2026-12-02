@@ -1,4 +1,4 @@
-import type { Express } from "express";
+import express, { type Express } from "express";
 import { createServer, type Server } from "http";
 import multer from "multer";
 import { z } from "zod";
@@ -7,6 +7,7 @@ import { uploadAudioSchema, insertTranscriptionSchema } from "@shared/schema";
 import { transcribeAudio, type TranscriptionSegment } from "./openai";
 import { isVideoFile, extractAudioFromVideo, checkSpeech, segmentsToSrt } from "./speech";
 import { buildVideoPackage } from "./package";
+import { downloadFromLink, isAllowedUrl } from "./ytdlp";
 import os from "os";
 import path from "path";
 import fs from "fs";
@@ -483,6 +484,56 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.download(zipPath, `${safeName}.zip`, () => cleanup());
     } catch (error) {
       console.error("Package error:", error);
+      cleanup();
+      res.status(500).json({ error: (error as Error).message || "Erro ao gerar o pacote." });
+    }
+  });
+
+  // Link -> study package. Same zip as /api/package, but the server downloads the video with yt-dlp
+  // and fills caption, numbers (LEIA-ME) and top comments from the site.
+  // JSON body: { url, token, fps?, format?, transcribe?, name?, maxHeight?, cookies?, legenda?, comentarios?, leiaMe? }
+  // Protected: only works when URL_TOKEN is set on the server and the request sends the same token,
+  // because the download uses the cookies of the owner's accounts.
+  app.post("/api/package-url", express.json({ limit: "5mb" }), async (req, res) => {
+    const expected = process.env.URL_TOKEN;
+    if (!expected) {
+      return res.status(503).json({ error: "Baixar por link está desligado: configure URL_TOKEN no servidor." });
+    }
+    const body = req.body || {};
+    if (body.token !== expected) {
+      return res.status(401).json({ error: "Senha de acesso incorreta." });
+    }
+    const url = String(body.url || "").trim();
+    if (!isAllowedUrl(url)) {
+      return res.status(400).json({ error: "Link inválido. Use o endereço completo (https://...)." });
+    }
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "pacote-url-"));
+    const cleanup = () => fs.rmSync(workDir, { recursive: true, force: true });
+    req.setTimeout(0);
+    try {
+      const dl = await downloadFromLink(url, workDir, {
+        maxHeight: parseInt(body.maxHeight) || 480,
+        cookiesText: typeof body.cookies === "string" ? body.cookies : undefined,
+        comments: body.comments !== false && body.comments !== "0",
+      });
+      const fps = Math.min(30, Math.max(0.2, parseFloat(body.fps) || 8));
+      const format = body.format === "jpg" ? "jpg" : "webp";
+      const safeName = String(body.name || dl.name)
+        .normalize("NFD").replace(/[̀-ͯ]/g, "")
+        .replace(/[^A-Za-z0-9._ -]/g, "_").replace(/^[-_.]+/, "").slice(0, 120) || "video";
+      const extra = (t: any) => (typeof t === "string" && t.trim() ? t.trim() : "");
+      const zipPath = await buildVideoPackage(dl.videoPath, workDir, {
+        fps, format,
+        transcribe: body.transcribe !== false && body.transcribe !== "0",
+        name: safeName,
+        legenda: extra(body.legenda) || dl.legenda,
+        comentarios: extra(body.comentarios) || dl.comentarios,
+        leiaMe: [dl.leiaMe, extra(body.leiaMe)].filter(Boolean).join("\n\n"),
+      });
+      res.setHeader("X-Package-Name", encodeURIComponent(safeName));
+      res.download(zipPath, `${safeName}.zip`, () => cleanup());
+    } catch (error) {
+      console.error("Package-url error:", error);
       cleanup();
       res.status(500).json({ error: (error as Error).message || "Erro ao gerar o pacote." });
     }
