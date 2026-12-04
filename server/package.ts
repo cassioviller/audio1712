@@ -12,6 +12,7 @@ export interface PackageOptions {
   fps: number;              // frames per second (8 = one frame every 0,125 s)
   format: "webp" | "jpg";
   transcribe: boolean;
+  language?: string;        // Whisper hint; default "auto" (videos come in any language)
   name: string;             // folder name inside the zip
   legenda?: string;         // optional extra text files sent by the caller
   comentarios?: string;
@@ -97,7 +98,7 @@ export async function buildVideoPackage(videoPath: string, workDir: string, opts
       const mp3 = path.join(workDir, "audio_tmp.mp3");
       await execAsync(`ffmpeg -y -loglevel error -i ${q(wav)} -codec:a libmp3lame -b:a 64k ${q(mp3)}`);
       try {
-        const r = await transcribeAudio(mp3, "audio.mp3");
+        const r = await transcribeAudio(mp3, "audio.mp3", opts.language || "auto");
         const speech = checkSpeech(r.text, r.segments);
         speechLine = speech.hasSpeech ? "Com fala." : (speech.note || "Sem fala.");
         const header =

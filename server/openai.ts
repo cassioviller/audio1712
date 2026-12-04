@@ -25,7 +25,9 @@ export interface TranscriptionResult {
  * Uses verbose_json so we get per-segment timestamps and the no-speech probability.
  * @param audioFilePath - Path to the audio file to transcribe
  */
-export async function transcribeAudio(audioFilePath: string, originalFilename?: string): Promise<TranscriptionResult> {
+// language: ISO-639-1 hint ("pt", "en"...) or "auto" to let Whisper detect it.
+// A wrong hint makes Whisper translate: an English lecture sent with "pt" comes back in (bad) Portuguese.
+export async function transcribeAudio(audioFilePath: string, originalFilename?: string, language: string = "pt"): Promise<TranscriptionResult> {
   try {
     if (!fs.existsSync(audioFilePath)) {
       throw new Error("Arquivo de áudio não encontrado.");
@@ -38,7 +40,7 @@ export async function transcribeAudio(audioFilePath: string, originalFilename?: 
       model: "whisper-1",
       response_format: "verbose_json",
       timestamp_granularities: ["segment"],
-      language: "pt", // Portuguese language hint for better accuracy
+      ...(language !== "auto" ? { language } : {}),
     });
 
     const text = (transcription.text || "").trim();
