@@ -155,7 +155,7 @@ async function splitAudioIntoChunks(inputPath: string, chunkDurationSeconds: num
 }
 
 // Process audio chunks sequentially and combine transcriptions
-async function processAudioChunks(chunks: string[], originalFileName: string, chunkDurationSeconds: number): Promise<{
+async function processAudioChunks(chunks: string[], originalFileName: string, chunkDurationSeconds: number, language: string = "pt"): Promise<{
   text: string;
   duration: number;
   totalChunks: number;
@@ -174,7 +174,7 @@ async function processAudioChunks(chunks: string[], originalFileName: string, ch
     console.log(`Processing chunk ${i + 1}/${chunks.length}: ${chunkPath}`);
     
     try {
-      const result = await transcribeAudio(chunkPath, chunkFileName);
+      const result = await transcribeAudio(chunkPath, chunkFileName, language);
       
       // Add chunk text with separator if not the first chunk
       if (combinedText && result.text.trim()) {
@@ -209,6 +209,12 @@ async function processAudioChunks(chunks: string[], originalFileName: string, ch
     totalChunks: chunks.length,
     segments: allSegments,
   };
+}
+
+// Optional "language" field of the package routes: a 2-letter code or "auto" (default).
+function languageField(v: unknown): string {
+  const s = typeof v === "string" ? v.trim().toLowerCase() : "";
+  return /^[a-z]{2}$/.test(s) ? s : "auto";
 }
 
 // Configure multer for file uploads
@@ -247,6 +253,8 @@ const segmentsById = new Map<string, TranscriptionSegment[]>();
 export async function registerRoutes(app: Express): Promise<Server> {
   // Upload and transcribe audio file
   app.post("/api/transcribe", upload.single('audioFile'), async (req, res) => {
+    // optional "language" field ("en", "auto"...); without it the page keeps the Portuguese hint
+    const language = req.body?.language ? languageField(req.body.language) : "pt";
     try {
       if (!req.file) {
         return res.status(400).json({ 
@@ -320,7 +328,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           
           // Split audio into chunks and process sequentially
           const chunks = await splitAudioIntoChunks(audioFilePath, CHUNK_DURATION_SECONDS);
-          const chunkResult = await processAudioChunks(chunks, file.originalname, CHUNK_DURATION_SECONDS);
+          const chunkResult = await processAudioChunks(chunks, file.originalname, CHUNK_DURATION_SECONDS, language);
           
           transcriptionResult = {
             text: chunkResult.text,
@@ -333,7 +341,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         } else {
           // Process single file normally
           console.log('Processing single file...');
-          transcriptionResult = await transcribeAudio(audioFilePath, audioFileName);
+          transcriptionResult = await transcribeAudio(audioFilePath, audioFileName, language);
         }
         
         const processingTime = (Date.now() - startTime) / 1000; // Convert to seconds
@@ -448,7 +456,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Video -> study package (frames + mosaic + cover + audio + transcription) as a zip download.
   // Form fields: videoFile (file), fps (default 8), format ("webp" | "jpg"), transcribe ("0" to skip),
-  // name (folder/zip name), and optional texts: legenda, comentarios, leiaMe.
+  // name (folder/zip name), language ("auto" default, or "pt", "en"...), and optional texts: legenda, comentarios, leiaMe.
   // multer errors (size, extension) come back as JSON so the page can show them
   const uploadVideo = (req: any, res: any, next: any) =>
     upload.single('videoFile')(req, res, (err: any) => {
@@ -478,6 +486,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const zipPath = await buildVideoPackage(req.file.path, workDir, {
         fps, format,
         transcribe: body.transcribe !== "0",
+        language: languageField(body.language),
         name: safeName,
         legenda: body.legenda, comentarios: body.comentarios, leiaMe: body.leiaMe,
       });
@@ -525,6 +534,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const zipPath = await buildVideoPackage(dl.videoPath, workDir, {
         fps, format,
         transcribe: body.transcribe !== false && body.transcribe !== "0",
+        language: languageField(body.language),
         name: safeName,
         legenda: extra(body.legenda) || dl.legenda,
         comentarios: extra(body.comentarios) || dl.comentarios,
